@@ -15,6 +15,9 @@ from .engine import State, TimerEngine
 from .hotkeys import MOD_ALT, MOD_CONTROL, Hotkeys
 from .history import HistoryLog
 from .hud import Hud
+from .live import LiveFeed, odpt_key
+from .ride import RideTracker
+from .ride_audio import RideAudio
 from .sessions import SessionStore, parse_tasks
 from .settings import Settings
 from .sound import SoundPlayer
@@ -66,6 +69,10 @@ class Controller:
         self.engine.on_interval_start = self._interval_started
         self._task_at_start = ""
         self.hud = Hud(self.engine, self.s, self.store)
+        self.live = LiveFeed(lambda: odpt_key(self.s))
+        self.ride = RideTracker(self.s, live=self.live)
+        self.ride_audio = RideAudio(self.s)
+        self.hud.ride = self.ride
         self.hud.action.connect(self.do)
         self.session_dlg = self.settings_dlg = self.stats_dlg = None
         apply_theme(app, self.s.accent)
@@ -74,7 +81,32 @@ class Controller:
         t = QTimer(app, interval=1000)
         t.timeout.connect(self._refresh_tooltip)
         t.start()
+        ride_timer = QTimer(app, interval=250)
+        ride_timer.timeout.connect(self._sync_ride)
+        ride_timer.start()
         self._refresh_tooltip()
+
+    # -- Ride Along --------------------------------------------------------
+    def _sync_ride(self) -> None:
+        """Keep the ride in step with the timer: board when a focus interval runs, get off otherwise."""
+        e, r = self.engine, self.ride
+        item = e.current
+        if self.s.ride_enabled and self.s.ride_online and odpt_key(self.s):
+            self.live.start()
+        else:
+            self.live.stop()
+        if not (self.s.ride_enabled and e.state is State.RUNNING and item and not item.is_break):
+            r.clear()
+            self.hud.sync_height()
+            return
+        key = (e.index, id(item))
+        if r.key != key:
+            j = r.board(e.remaining, key)
+            if self.s.ride_follow:
+                e.adjust((j.end - j.start) - e.remaining)  # the real ride sets the interval length
+        self.hud.sync_height()
+        for event in r.due():
+            self.ride_audio.play_event(event)
 
     # -- timer events ------------------------------------------------------
     def _interval_started(self, item) -> None:
@@ -140,8 +172,13 @@ class Controller:
             self.show_settings()
         elif name == "stats":
             self.show_stats()
+        elif name == "ride":
+            self.s.ride_enabled = not self.s.ride_enabled
+            self.s.save()
+            self._sync_ride()
         elif name == "quit":
             self.quit()
+        self._sync_ride()
         self.hud.update()
 
     def _window_changed(self) -> None:
@@ -265,6 +302,7 @@ class Controller:
         if self.stats_dlg is not None:
             self.stats_dlg.set_accent(self.s.accent)
         self.hud.apply_window_state()
+        self._sync_ride()
         self.hud.update()
 
     @staticmethod
@@ -284,6 +322,7 @@ class Controller:
         self.session_menu = menu.addMenu("Session")
         menu.addAction("Tick task", lambda: self.do("task"))
         menu.addSeparator()
+        self.act_ride = self._checkable(menu, "Ride Along (Yamanote Line)", self.s.ride_enabled, "ride")
         self.act_compact = self._checkable(menu, "Compact mode", self.s.compact, "compact")
         self.act_unlock = self._checkable(menu, "Interactive mode (unlock)", not self.s.click_through, "lock")
         menu.addAction("Sessions...", lambda: self.do("sessions"))
@@ -306,6 +345,7 @@ class Controller:
 
     def _sync_menu(self) -> None:
         self.act_toggle.setText("Pause" if self.engine.state is State.RUNNING else "Start")
+        self.act_ride.setChecked(self.s.ride_enabled)
         self.act_compact.setChecked(self.s.compact)
         self.act_unlock.setChecked(not self.s.click_through)
         # Rebuild the session picker so it always matches what is saved.
@@ -354,6 +394,7 @@ class Controller:
             (ord("L"), "lock"),
             (ord("E"), "sessions"),
             (ord("S"), "stats"),
+            (ord("Y"), "ride"),
         ):
             self.hotkeys.register(mod, vk, lambda a=action: self.do(a))
 

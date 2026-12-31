@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
 
 from .agenda import format_short, parse_agenda
 from .screens import screen_key
+from .ride_audio import Pack, pack_dir
 from .sessions import PALETTE, format_tasks, parse_tasks
 from .settings import Settings
+from .yamanote import STATIONS
 
 
 class SessionDialog(QDialog):
@@ -193,6 +195,37 @@ class SettingsDialog(QDialog):
         row.addWidget(self.sound)
         row.addWidget(browse)
         row.addWidget(test)
+        self.ride = QCheckBox("Ride Along: every focus interval is a Yamanote Line ride")
+        self.ride.setChecked(s.ride_enabled)
+        self.ride_station = QComboBox()
+        for st in STATIONS:
+            self.ride_station.addItem(f"{st.code}  {st.jp}  {st.en}", st.code)
+        self.ride_station.setCurrentIndex(max(0, self.ride_station.findData(s.ride_station)))
+        self.ride_direction = QComboBox()
+        self.ride_direction.addItem("Outer loop  外回り (clockwise)", "outer")
+        self.ride_direction.addItem("Inner loop  内回り (counter-clockwise)", "inner")
+        self.ride_direction.setCurrentIndex(0 if s.ride_direction == "outer" else 1)
+        self.ride_online = QCheckBox("Use live train positions (needs your own free ODPT key)")
+        self.ride_online.setChecked(s.ride_online)
+        self.ride_key = QLineEdit(s.ride_odpt_key)
+        self.ride_key.setEchoMode(QLineEdit.Password)
+        self.ride_key.setPlaceholderText("ODPT key from developer.odpt.org")
+        live_test = QPushButton("Test connection")
+        self.ride_follow = QCheckBox("Follow the real train: the interval lasts until it reaches your stop")
+        self.ride_follow.setChecked(s.ride_follow)
+        self.ride_sound = QCheckBox("Play station melodies, door chimes and announcements")
+        self.ride_sound.setChecked(s.ride_sound)
+        self.ride_voice = QComboBox()
+        for label, key in (("Spoken English", "en"), ("Spoken Japanese", "ja"), ("Chime only", "off")):
+            self.ride_voice.addItem(label, key)
+        self.ride_voice.setCurrentIndex(max(0, self.ride_voice.findData(s.ride_voice)))
+        voice_test = QPushButton("Test announcement")
+        folder = QPushButton("Open sound pack folder")
+        self.pack_info = QLabel(Pack().summary())
+        self.pack_info.setProperty("muted", True)
+        folder.clicked.connect(self._open_pack_folder)
+        voice_test.clicked.connect(self._test_voice)
+        live_test.clicked.connect(self._test_live)
         self.autostart = QCheckBox("Start with Windows")
         self.autostart.setChecked(s.autostart)
 
@@ -211,15 +244,59 @@ class SettingsDialog(QDialog):
         form.addRow("Volume", self.volume)
         form.addRow("Custom sound", row)
         form.addRow(self.autostart)
+        form.addRow(self.ride)
+        form.addRow("Board at", self.ride_station)
+        form.addRow("Direction", self.ride_direction)
+        form.addRow(self.ride_online)
+        form.addRow("ODPT key", self.ride_key)
+        form.addRow(live_test)
+        form.addRow(self.ride_follow)
+        form.addRow(self.ride_sound)
+        form.addRow("Announcements", self.ride_voice)
+        form.addRow(voice_test)
+        form.addRow(folder, self.pack_info)
 
         for sig in (self.dock.currentIndexChanged, self.monitor.currentIndexChanged, self.margin.valueChanged, self.opacity.valueChanged, self.compact_opacity.valueChanged,
                     self.label_len.valueChanged, self.passed.toggled, self.remaining.toggled,
                     self.on_top.toggled, self.warn.valueChanged, self.ding.toggled,
-                    self.volume.valueChanged, self.sound.editingFinished, self.autostart.toggled):
+                    self.volume.valueChanged, self.sound.editingFinished, self.autostart.toggled,
+                    self.ride.toggled, self.ride_station.currentIndexChanged, self.ride_direction.currentIndexChanged,
+                    self.ride_sound.toggled, self.ride_follow.toggled, self.ride_online.toggled, self.ride_key.editingFinished, self.ride_voice.currentIndexChanged):
             sig.connect(self._apply)
         self.accent.clicked.connect(self._pick_colour)
         browse.clicked.connect(self._browse)
         test.clicked.connect(test_sound)
+
+    def _test_live(self) -> None:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        from .live import LiveFeed, odpt_key
+
+        class _Typed:  # the key as typed, even before it is saved
+            ride_odpt_key = self.ride_key.text()
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            result = LiveFeed(lambda: odpt_key(_Typed)).poll()
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Live train data", result)
+
+    def _test_voice(self) -> None:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        from .ride_audio import voice_check
+
+        lang = self.ride_voice.currentData()
+        if lang == "off":
+            QMessageBox.information(self, "Announcements", "Announcements are set to chime only. Pick Spoken English or Spoken Japanese first.")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            result = voice_check(lang)
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Announcements", result)
 
     @staticmethod
     def _spin(lo, hi, val, suffix) -> QSpinBox:
@@ -239,6 +316,12 @@ class SettingsDialog(QDialog):
             self.s.accent = c.name()
             self._paint_accent()
             self.changed.emit()
+
+    def _open_pack_folder(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(pack_dir())))
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Choose a ding sound", "", "WAV audio (*.wav)")
@@ -261,4 +344,12 @@ class SettingsDialog(QDialog):
         s.volume = self.volume.value() / 100
         s.sound_file = self.sound.text().strip()
         s.autostart = self.autostart.isChecked()
+        s.ride_enabled = self.ride.isChecked()
+        s.ride_station = self.ride_station.currentData()
+        s.ride_direction = self.ride_direction.currentData()
+        s.ride_sound = self.ride_sound.isChecked()
+        s.ride_online = self.ride_online.isChecked()
+        s.ride_odpt_key = self.ride_key.text().strip()
+        s.ride_follow = self.ride_follow.isChecked()
+        s.ride_voice = self.ride_voice.currentData()
         self.changed.emit()

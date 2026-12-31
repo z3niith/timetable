@@ -10,12 +10,14 @@ from PySide6.QtWidgets import QWidget
 
 from .agenda import format_clock, format_short
 from .engine import State, TimerEngine
+from . import ridepaint
 from .screens import Rect, dock_rect, pick_screen
 from .sessions import SessionStore
 from .settings import Settings
 from .winpos import mark_no_activate, raise_topmost
 
 FULL_H, COMPACT_H, BUTTON_ROW = 86, 46, 32
+RIDE_COMPACT_H = 68  # compact needs a second row for station names while riding
 
 TEXT = QColor(232, 238, 246)
 DIM = QColor(138, 152, 172)
@@ -35,6 +37,8 @@ class Hud(QWidget):
         self._buttons: dict[str, QRectF] = {}
         self._hover = ""
         self._clear = False
+        self.ride = None  # a RideTracker when Ride Along is available
+        self._last_base_h = FULL_H  # set properly once settings are applied
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
@@ -82,12 +86,30 @@ class Hud(QWidget):
         app = QGuiApplication.instance()
         return pick_screen(app.screens(), app.primaryScreen(), self.s.monitor)
 
+    def _riding(self) -> bool:
+        return (
+            self.ride is not None and self.s.ride_enabled
+            and self.engine.state in (State.RUNNING, State.PAUSED) and self.ride.view() is not None
+        )
+
+    def base_h(self) -> int:
+        if not self.s.compact:
+            return FULL_H
+        return RIDE_COMPACT_H if self._riding() else COMPACT_H
+
+    def sync_height(self) -> None:
+        """Resize the bar when a ride starts or ends in compact mode."""
+        if self.base_h() != self._last_base_h:
+            self._last_base_h = self.base_h()
+            self.reposition()
+            self.update()
+
     def target_rect(self) -> Rect | None:
         screen = self.target_screen()
         if screen is None:
             return None
         g = screen.availableGeometry()  # excludes the taskbar
-        h = (COMPACT_H if self.s.compact else FULL_H) + (0 if self.s.click_through else BUTTON_ROW)
+        h = self.base_h() + (0 if self.s.click_through else BUTTON_ROW)
         return dock_rect(Rect(g.x(), g.y(), g.width(), g.height()), h, self.s.dock, self.s.margin)
 
     def reposition(self) -> None:
@@ -158,7 +180,13 @@ class Hud(QWidget):
             p.setBrush(bg)
             p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 10, 10)
 
-        base_h = COMPACT_H if compact else FULL_H
+        base_h = self.base_h()
+        view = self.ride.view() if (self.ride is not None and self.s.ride_enabled) else None
+        if view is not None and e.state in (State.RUNNING, State.PAUSED):
+            pulse = (self.s.warn_seconds > 0 and e.remaining <= self.s.warn_seconds and int(time.monotonic() * 2) % 2 == 0)
+            ridepaint.paint(self, p, view, w, compact, accent, WARN if pulse else TEXT, (task.text if task else "") if has_tasks else None, has_tasks and task is None)
+            self._draw_buttons(p, base_h, accent)
+            return
         line_y = 15 if compact else 56
         left = 20.0
         right = w - ((240.0 if has_tasks else 150.0) if compact else 24.0)
