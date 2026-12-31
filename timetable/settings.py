@@ -56,6 +56,14 @@ class Settings:
     volume: float = 0.7
     sound_file: str = ""           # optional custom ding (.wav)
     autostart: bool = False
+    ride_enabled: bool = False     # Ride Along: each focus interval is a Yamanote Line ride
+    ride_station: str = "JY01"     # where you board (station code)
+    ride_direction: str = "outer"  # "outer" (外回り) or "inner" (内回り)
+    ride_sound: bool = True        # station melodies, door chimes and announcements
+    ride_online: bool = False      # use live train positions when a key is set
+    ride_odpt_key: str = ""        # your own free ODPT key (or set ODPT_CONSUMER_KEY)
+    ride_follow: bool = False      # the ride, not the typed time, decides how long the interval is
+    ride_voice: str = "en"         # spoken announcements when no recording exists: "off", "en" or "ja"
     agenda: str = DEFAULT_AGENDA   # legacy (v0.1): only used once to create the first session
 
     @classmethod
