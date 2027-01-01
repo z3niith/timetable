@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime, time
 
 import pytest
 
@@ -34,7 +34,8 @@ def test_empty_history_draws_every_mode(window):
 
 def test_entries_show_in_cards_and_navigation_works(window):
     w, log = window
-    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    # Noon today, so the 25 minutes cannot straddle midnight (CI runs in UTC and can start just after it).
+    now = datetime.combine(date.today(), time(12, 0)).astimezone().isoformat(timespec="seconds")
     log.path.write_text(json.dumps({"time": now, "session_id": "a", "session": "Study", "color": "#3987e5",
                                     "is_break": False, "spent_seconds": 1500, "task": "Essay"}) + "\n")
     w.refresh()
@@ -49,8 +50,6 @@ def test_entries_show_in_cards_and_navigation_works(window):
 
 
 def test_clicking_a_calendar_day_opens_that_day(window):
-    from datetime import date
-
     w, _ = window
     w.set_mode("Month")
     target = date.today().replace(day=1)
